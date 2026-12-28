@@ -1,0 +1,125 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Trading bot - Lex V2 chatbot backed by a Lambda that runs the trained model.
+
+Resources:
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  Function:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${AWS::StackName}-recommender
+      Runtime: python3.13
+      Handler: handler.lambda_handler
+      Role: !GetAtt FunctionRole.Arn
+      MemorySize: 512
+      Timeout: 20
+      Code: ../lambda_fn   # uploaded to S3 by `aws cloudformation package`
+
+  BotRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lexv2.amazonaws.com }
+            Action: sts:AssumeRole
+
+  Bot:
+    Type: AWS::Lex::Bot
+    Properties:
+      Name: !Sub ${AWS::StackName}-bot
+      RoleArn: !GetAtt BotRole.Arn
+      DataPrivacy: { ChildDirected: false }
+      IdleSessionTTLInSeconds: 300
+      AutoBuildBotLocales: true
+      BotLocales:
+        - LocaleId: en_US
+          NluConfidenceThreshold: 0.4
+          SlotTypes:
+            - Name: RiskLevel
+              ValueSelectionSetting: { ResolutionStrategy: TOP_RESOLUTION }
+              SlotTypeValues:
+                - SampleValue: { Value: Low }
+                  Synonyms: [{ Value: safe }, { Value: conservative }, { Value: low risk }]
+                - SampleValue: { Value: Medium }
+                  Synonyms: [{ Value: moderate }, { Value: balanced }, { Value: medium risk }]
+                - SampleValue: { Value: High }
+                  Synonyms: [{ Value: aggressive }, { Value: risky }, { Value: high risk }]
+          Intents:
+            - Name: GetPortfolio
+              SampleUtterances:
+                - Utterance: recommend a portfolio
+                - Utterance: give me a portfolio
+                - Utterance: what should I buy
+                - Utterance: which stocks should I invest in
+                - Utterance: I want to invest
+                - Utterance: "{RiskProfile} portfolio"
+                - Utterance: "recommend a {RiskProfile} risk portfolio"
+                - Utterance: "I want {RiskProfile} risk"
+              Slots:
+                - Name: RiskProfile
+                  SlotTypeName: RiskLevel
+                  ValueElicitationSetting:
+                    SlotConstraint: Required
+                    PromptSpecification:
+                      MaxRetries: 2
+                      MessageGroupsList:
+                        - Message:
+                            PlainTextMessage:
+                              Value: "Which risk level would you like: Low, Medium or High?"
+              SlotPriorities:
+                - { Priority: 1, SlotName: RiskProfile }
+              FulfillmentCodeHook: { Enabled: true }
+            - Name: FallbackIntent
+              ParentIntentSignature: AMAZON.FallbackIntent
+              FulfillmentCodeHook: { Enabled: true }
+
+  BotVersion:
+    Type: AWS::Lex::BotVersion
+    Properties:
+      BotId: !Ref Bot
+      BotVersionLocaleSpecification:
+        - LocaleId: en_US
+          BotVersionLocaleDetails: { SourceBotVersion: DRAFT }
+
+  BotAlias:
+    Type: AWS::Lex::BotAlias
+    Properties:
+      BotId: !Ref Bot
+      BotAliasName: live
+      BotVersion: !GetAtt BotVersion.BotVersion
+      BotAliasLocaleSettings:
+        - LocaleId: en_US
+          BotAliasLocaleSetting:
+            Enabled: true
+            CodeHookSpecification:
+              LambdaCodeHook:
+                LambdaArn: !GetAtt Function.Arn
+                CodeHookInterfaceVersion: "1.0"
+
+  LexInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Function
+      Action: lambda:InvokeFunction
+      Principal: lexv2.amazonaws.com
+      SourceArn: !GetAtt BotAlias.Arn
+
+Outputs:
+  LexBotId:
+    Value: !Ref Bot
+  LexBotAliasId:
+    Value: !GetAtt BotAlias.BotAliasId
+  LambdaName:
+    Value: !Ref Function

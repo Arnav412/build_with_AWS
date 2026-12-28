@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest
+cfn-lint
+jupyter
+nbconvert
+ipykernel
